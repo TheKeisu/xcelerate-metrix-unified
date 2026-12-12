@@ -26,6 +26,6 @@ if (hasSupabaseUrl !== hasSupabaseKey) {
 }
 
 const supabase = hasSupabaseUrl && hasSupabaseKey ? { url, publishableKey } : null;
-const content = `window.METRIX_API_BASE_URL = ${JSON.stringify(apiBaseUrl)};\nwindow.METRIX_SUPABASE_CONFIG = ${JSON.stringify(supabase, null, 2)};\n`;
+const content = `window.METRIX_API_BASE_URL = ${JSON.stringify(apiBaseUrl)};\nwindow.METRIX_API_URL = ${JSON.stringify(apiBaseUrl)};\nwindow.METRIX_SUPABASE_CONFIG = ${JSON.stringify(supabase, null, 2)};\n`;
 fs.writeFileSync(path.join(directory, 'supabase-config.js'), content, 'utf8');
 console.log(`Создана конфигурация веба${supabase ? ' с публичным подключением Supabase' : ' без Supabase — данные будут запрашиваться через API'}.`);

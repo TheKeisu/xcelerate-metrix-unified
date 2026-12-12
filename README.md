@@ -45,7 +45,7 @@
 ## ⚡ Быстрый старт для жюри и автопроверки
 
 1. Поместите исходные файлы датасета в папку `data/` (путь задаётся константой `DATA` в начале `ml/run.py`).
-2. Установите зависимости и запустите расчёт одной командой:
+2. Используйте Python **3.13.7** и установите зафиксированные зависимости:
 
 ```bash
 pip install -r ml/requirements.txt
@@ -59,6 +59,8 @@ python ml/run.py
 | `categories.csv` | `outlet_id, sku_id, category` | Интерпретируемые категории точек по каждому SKU (3–6 + `KA`) |
 | `forecast.csv` | `outlet_id, sku_id, units_per_month` | Прогноз продаж для всех `4 000` пар из `test_pairs.csv` |
 | `plan.csv` | `rep_id, outlet_id, sku_id, action, units, amount_kzt, kg, reason` | План для каждого ТП: `current`, до 15 `new` и `do_not_sell` |
+
+`forecast.csv` содержит все пары из `test_pairs.csv`; `units_per_month` — среднее за январь и февраль 2027 года с учётом нулевых месяцев и округлением к шагу 0.5. В `categories.csv` должна быть категория для каждой пары точка–товар, не более 7 разных категорий на один SKU (до 6 сегментов и отдельная категория KA). Для строк `new` не допускаются отгрузки этого товара в точку за последние 12 месяцев и пары из `val_pairs.csv`; лимит плана — 15 новых строк на ТП. Версия Python и все зависимости зафиксированы для воспроизводимого запуска.
 
 ---
 
@@ -82,7 +84,7 @@ xcelerate-metrix/
 │   │   ├── seed.ts                      # Разовая заливка CSV/JSON в Supabase
 │   │   └── supabase.ts                  # Клиент Supabase
 │   └── package.json
-└── web/                                 # React + TypeScript + CSS Modules
+└── web/                                 # Статическое приложение HTML/CSS/JS
     ├── src/
     │   ├── pages/                       # (или app/ при использовании Next.js)
     │   │   ├── SupervisorDashboard/     # Сводка SV1–SV5 + Realtime прогресс из бота
@@ -115,20 +117,26 @@ xcelerate-metrix/
 
 ### 2. Переменные окружения
 
-Создайте `backend/.env` по образцу `backend/.env.example` и задайте только локально необходимые параметры.
+Создайте `backend/.env` по образцу `backend/.env.example`. Вебу задайте только адрес API и, если нужны Telegram Realtime-сигналы, публичные параметры Supabase:
 
-**`web/.env.local`** может содержать адрес REST API и только публичные параметры Supabase для Realtime:
+**`backend/.env`**
+```env
+# Заполните только локально по backend/.env.example
+```
+
+**`web/.env.local`**
 ```env
 NEXT_PUBLIC_API_BASE_URL=http://localhost:4000
 NEXT_PUBLIC_SUPABASE_URL=https://<project-id>.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<publishable-key>
 ```
-Supabase-переменные необязательны: без них сайт продолжит читать данные через REST API, а отметки будут обновляться по кнопке. В браузер нельзя помещать `service_role`, `secret` или токены бота.
+
+`NEXT_PUBLIC_API_BASE_URL` можно не задавать при same-origin запуске через backend. Supabase-переменные необязательны: без них сайт продолжит читать API, но автоматические сигналы Realtime будут недоступны и останется ручное обновление. `npm run build` создаёт игнорируемый Git-файл `web/supabase-config.js`. В браузер нельзя помещать `SUPABASE_SECRET_KEY`, `service_role` или токен бота.
 
 ### 3. Пошаговый запуск
 
 ```bash
-# Шаг 1. Сгенерировать CSV и витрину export_web.json
+# Шаг 1. (Если обновляли модель) Сгенерировать CSV и витрину export_web.json
 pip install -r ml/requirements.txt
 python ml/run.py
 
@@ -136,34 +144,43 @@ python ml/run.py
 cd backend
 npm install
 npx tsx src/seed.ts
-
-# Шаг 3. Запустить REST API и Telegram-бота (в двух отдельных терминалах)
-# Терминал A, каталог backend:
-npm run dev:server
-# Терминал B, каталог backend:
-npm run dev:bot
-
-# Шаг 4. Сгенерировать конфигурацию веба (в третьем терминале)
-cd ../web
-npm run build
 ```
-При `npm run dev:server` API и сайт доступны вместе на `http://localhost:4000/`. Бот запускается отдельно, только если нужны новые отметки из Telegram. `npx serve` раздаёт лишь статические файлы сайта: он не запускает REST API, базу или Telegram-бота. Для статического хостинга задайте `NEXT_PUBLIC_API_BASE_URL` адресом API; браузерные запросы требуют разрешённого CORS. Авторизация администратора раздела «Супервайзеры» использует same-origin cookie, поэтому управление командами работает только когда сайт открыт с того же origin, что и backend (например, через `npm run dev:server`); на отдельном домене остаётся только доступ к публичным данным.
+
+Запустите API вместе со статическим веб-интерфейсом в **первом окне CMD** из корня репозитория:
+
+```bat
+cd backend
+npm install
+npm run dev:server
+```
+
+API и сайт доступны по `http://localhost:4000/`. Для обновления отметок Telegram запустите бота отдельно во **втором окне CMD**:
+
+```bash
+cd backend
+npm run dev:bot
+```
+
+`npm run build` в `web/` только создаёт конфигурацию. `npx serve .` раздаёт только статические файлы: он не запускает API или Telegram-бота. Для отдельного статического хостинга задайте `NEXT_PUBLIC_API_BASE_URL` адресом API и настройте CORS; администраторские cookie работают только с того же origin, что и backend.
+
+В `backend/.env` задайте необходимые серверные параметры по `backend/.env.example`; не публикуйте этот файл. В боте `/whoami` показывает Telegram ID пользователя, `/start` и `/plan` показывают новые постановки. Ответ записывается в `field_events`; при настроенном публичном Supabase-клиенте Realtime сообщает вебу об обновлении.
 
 ---
 
 ## 🖥 Интерфейс metrix Forecast
 
-Интерфейс находится в `web/index.html`. После сборки откройте его через backend: `http://localhost:4000/`. Сводка, планы, карточки точек, анализ модели и раздел супервайзеров читают данные из REST API; Supabase Realtime при наличии публичной конфигурации служит только сигналом для обновления.
+Интерфейс находится в `web/index.html`. Сводка, план ТП, карточка точки, анализ модели, поиск и отметки читают проверенные REST-маршруты, описанные в `backend/API_CONTRACT.md`. Supabase Realtime использует общий клиент `web/supabase-client.js` только как сигнал для обновления данных; без него доступна ручная кнопка обновления.
 
-### Раздел «Супервайзеры»
+### Раздел «Супервайзеры» (администрирование)
 
-Раздел поддерживает просмотр команд, добавление супервайзера, импорт CSV с предварительной проверкой, переназначение торговых представителей и архивирование. Изменения доступны после входа администратора; API проверяет права на каждом запросе.
+Список супервайзеров, карточка команды, ручное добавление, импорт CSV (`supervisor_id,supervisor_name,rep_id`) с проверкой до записи и переназначение ТП. Изменения доступны только администратору сайта.
 
-1. Примените `supabase/schema.sql`, затем миграции `20261212210000_telegram_bot_reliability.sql` и `20261212230000_supervisors_admin.sql`.
-2. Скопируйте `backend/.env.example` в `backend/.env`, заполните серверные параметры и создайте хэш администратора командой `npm run admin:hash -- <логин>` в папке `backend`. Добавьте выведенную строку `WEB_ADMINS=…` в `backend/.env`.
-3. Запустите backend командой `npm run dev:server` и откройте `http://localhost:4000/?screen=supervisors`.
+1. Примените миграции по порядку: `supabase/migrations/20261212210000_telegram_bot_reliability.sql`, затем `20261212230000_supervisors_admin.sql` (Supabase → SQL Editor).
+2. Создайте учётную запись: `cd backend && npm run admin:hash -- <логин>` и добавьте строку `WEB_ADMINS=…` в `backend/.env`.
+3. Запустите `npm run dev:server` и откройте сайт **через сервер**: `http://localhost:4000/?screen=supervisors` (cookie администратора работает только с того же адреса).
 
-Форматы запросов и ответы API описаны в `backend/API_CONTRACT.md`. `.env` содержит секреты: не публикуйте его и не добавляйте секретные ключи в веб-конфигурацию.
+Подробности, формат CSV и коды ошибок — `backend/API_CONTRACT.md`, разделы 4–6.
+
 ## 🗄 Контракт данных (Supabase)
 
 > ⚠️ **Важно:** сырой `shipments.csv` (`578 тыс.` строк) в базу **не загружаем**. Сидер заливает только готовые агрегаты из `submission/` и `ml/export_web.json`.

@@ -55,10 +55,13 @@ create table if not exists public.plan_items (
   kg numeric not null default 0,
   reason text not null default '',
   prob_pass_min_pack numeric,
-  expected_value_kzt numeric
+  expected_value_kzt numeric,
+  is_active boolean not null default true,      -- false: строки нет в свежем plan.csv (история сохраняется)
+  updated_at timestamptz not null default now()
 );
 create index if not exists idx_plan_rep_action on public.plan_items (rep_id, action);
 create index if not exists idx_plan_outlet on public.plan_items (outlet_id);
+create unique index if not exists uq_plan_items_natural on public.plan_items (rep_id, outlet_id, sku_id, action);
 
 -- 5. Категории точек по 40 SKU (120 000 строк)
 create table if not exists public.outlet_sku_categories (
@@ -81,6 +84,7 @@ create table if not exists public.field_events (
   note text,
   created_at timestamptz not null default now()
 );
+create index if not exists idx_field_events_plan_item on public.field_events (plan_item_id, created_at desc);
 create index if not exists idx_field_events_rep_time on public.field_events (rep_id, created_at desc);
 create index if not exists idx_field_events_created on public.field_events (created_at desc);
 
@@ -106,12 +110,24 @@ alter table public.model_report enable row level security;
 do $$
  declare tbl text;
  begin
-   foreach tbl in array array['reps', 'skus', 'outlets', 'plan_items', 'outlet_sku_categories', 'field_events', 'model_report'] loop
+   foreach tbl in array array['reps', 'skus', 'outlets', 'outlet_sku_categories', 'field_events', 'model_report'] loop
      execute format('drop policy if exists %I on public.%I;', 'public_read_' || tbl, tbl);
      execute format('create policy %I on public.%I for select to anon, authenticated using (true);', 'public_read_' || tbl, tbl);
    end loop;
  end
  $$;
+
+-- plan_items: сайт видит только актуальные рекомендации (is_active)
+alter table public.plan_items add column if not exists is_active boolean not null default true;
+alter table public.plan_items add column if not exists updated_at timestamptz not null default now();
+drop policy if exists public_read_plan_items on public.plan_items;
+create policy public_read_plan_items on public.plan_items for select to anon, authenticated using (is_active);
+
+-- ВАЖНО: после этого файла выполните миграции по порядку (Supabase → SQL Editor):
+--   1. supabase/migrations/20261212210000_telegram_bot_reliability.sql — закрытые служебные данные отметок,
+--      привязка Telegram → ТП, функция record_field_event;
+--   2. supabase/migrations/20261212230000_supervisors_admin.sql — справочник супервайзеров, история закреплений,
+--      журнал изменений, функция apply_supervisor_changes.
 
 -- Включение Supabase Realtime на таблице field_events
 alter table public.field_events replica identity full;

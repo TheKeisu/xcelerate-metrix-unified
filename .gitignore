@@ -1,0 +1,33 @@
+# Local credentials
+.env
+.env.*
+!.env.example
+web/supabase-config.js
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies and build output
+node_modules/
+**/node_modules/
+.next/
+dist/
+build/
+coverage/
+
+# Local datasets and generated ML artifacts
+data/*.csv
+ml/export_web.json
+__pycache__/
+*.py[cod]
+
+# Local scratch artifacts
+backend/npm
+backend/tsx
+backend/metrix-backend@1.0.0
+
+.env
+.env.*
+!.env.example
+# Local bot state (Telegram → rep links in local mode)
+backend/.local/

@@ -612,7 +612,11 @@ def fit_predict_s1(
                 subsample=0.8,
                 colsample_bytree=0.8,
                 random_state=SEED + fold,
-                n_jobs=-1,
+                seed=SEED + fold,
+                deterministic=True,
+                force_col_wise=True,
+                num_threads=4,
+                n_jobs=4,
                 verbose=-1,
             )
             model.fit(
@@ -789,7 +793,9 @@ def fit_predict_s1(
     grid_df["units_per_month"] = np.expm1(grid_cal_log)
 
     forecast_df = test_pairs[["outlet_id", "sku_id"]].copy()
-    forecast_df["units_per_month"] = np.round(np.expm1(test_cal_log), 4)
+    # Формат кейса: прогноз среднего за январь–февраль, кратный 0.5 шт.
+    test_units = np.maximum(0.0, np.expm1(test_cal_log))
+    forecast_df["units_per_month"] = np.round(test_units * 2.0) / 2.0
 
     return {
         "forecast": forecast_df,
@@ -965,6 +971,8 @@ def build_plan_s3(
 
     # 1) DO_NOT_SELL и CURRENT
     ps = pair_stats.merge(outlets_info, on="outlet_id", how="left").merge(skus_info, on="sku_id", how="left")
+    # Для плана текущими считаются только отгрузки внутри 12-месячного окна.
+    ps = ps[ps["days_since_last"] <= 365].copy()
     ps["median_gap_days"] = ps["median_gap_days"].fillna(30.0)
 
     is_stalled_first = (ps["n_orders"] == 1) & (ps["days_since_last"] > STALLED_FIRST_DAYS)
@@ -997,7 +1005,8 @@ def build_plan_s3(
     cur_df["expected_value_kzt"] = cur_df["amount_kzt"]
 
     # 2) NEW (до 15 на каждого ТП)
-    forbidden = set(zip(pair_stats["outlet_id"], pair_stats["sku_id"])) | set(
+    recent_pairs = pair_stats[pair_stats["days_since_last"] <= 365]
+    forbidden = set(zip(recent_pairs["outlet_id"], recent_pairs["sku_id"])) | set(
         zip(val_pairs["outlet_id"], val_pairs["sku_id"])
     )
 
@@ -1100,6 +1109,12 @@ def validate_outputs(
     assert np.isfinite(forecast["units_per_month"]).all(), "Inf found in forecast.csv"
     assert (forecast["units_per_month"] >= 0).all(), "Negative values in forecast.csv"
     assert not categories["category"].isna().any(), "NaN found in categories.csv"
+    assert not categories.duplicated(["outlet_id", "sku_id"]).any(), "Duplicate outlet/SKU in categories.csv"
+    assert len(categories) == categories[["outlet_id", "sku_id"]].drop_duplicates().shape[0]
+    assert categories.groupby("sku_id")["category"].nunique().max() <= 7, "More than 7 categories for a SKU"
+    assert np.allclose(forecast["units_per_month"] * 2, np.round(forecast["units_per_month"] * 2)), (
+        "forecast units_per_month must be multiples of 0.5"
+    )
 
     new_part = plan[plan["action"] == "new"]
     if len(new_part) > 0:
@@ -1107,7 +1122,10 @@ def validate_outputs(
         assert max_new <= NEW_LIMIT_PER_REP, f"Exceeded {NEW_LIMIT_PER_REP} new per rep ({max_new})"
         new_keys = set(zip(new_part["outlet_id"], new_part["sku_id"]))
         assert len(new_keys & set(zip(val_pairs["outlet_id"], val_pairs["sku_id"]))) == 0, "Overlap with val_pairs!"
-        assert len(new_keys & set(zip(pair_stats["outlet_id"], pair_stats["sku_id"]))) == 0, "Overlap with existing!"
+        recent_pairs = pair_stats[pair_stats["days_since_last"] <= 365]
+        assert len(new_keys & set(zip(recent_pairs["outlet_id"], recent_pairs["sku_id"]))) == 0, (
+            "new contains a pair shipped within the last 12 months"
+        )
 
 
 def export_web_json(
