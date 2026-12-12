@@ -1,6 +1,5 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.120.0';
+import { client, config } from './supabase-client.js';
 
-const config = window.METRIX_SUPABASE_CONFIG;
 const statusNode = document.querySelector('#connection-status');
 const feed = document.querySelector('#event-list');
 const emptyNote = document.querySelector('.feed-region .table-footnote');
@@ -14,7 +13,7 @@ if (!config?.url || !config?.publishableKey || config.publishableKey.includes('r
   }
   if (emptyNote) emptyNote.textContent = 'Нет соединения с Supabase.';
 } else {
-  const supabase = createClient(config.url, config.publishableKey);
+  const supabase = client;
   const labels = {
     placed: ['Поставил', 'placed'],
     rejected_space: ['Нет места', 'refused'],

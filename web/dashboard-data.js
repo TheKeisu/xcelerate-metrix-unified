@@ -1,6 +1,5 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.120.0';
+import { client, config } from './supabase-client.js';
 
-const config = window.METRIX_SUPABASE_CONFIG;
 const status = document.querySelector('#core-sync-status');
 const supervisorSelect = document.querySelector('#supervisor-select');
 const formatNumber = (value, digits = 0) => Number(value || 0).toLocaleString('ru-RU', {
@@ -161,7 +160,6 @@ function renderSummary(reps, outlets, plans, events, supervisorId) {
 if (!config?.url || !config?.publishableKey || config.publishableKey.includes('replace_me')) {
   setLoading('Нет подключения к данным. Обратитесь к администратору.');
 } else {
-  const client = createClient(config.url, config.publishableKey);
   let reps = [];
   let outlets = [];
   let activeReps = [];

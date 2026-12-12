@@ -1,8 +1,7 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.120.0';
+import { client, config } from './supabase-client.js';
 
 // Связка экранов «План ТП», «Карточка точки» и «Анализ модели» с теми же
 // таблицами, которые наполняет backend/src/seed.ts.
-const config = window.METRIX_SUPABASE_CONFIG;
 const number = (value, digits = 0) => Number(value ?? 0).toLocaleString('ru-RU', {
   minimumFractionDigits: digits,
   maximumFractionDigits: digits,
@@ -137,7 +136,6 @@ if (!config?.url || !config?.publishableKey || config.publishableKey.includes('r
   document.querySelector('.hypotheses-grid')?.replaceChildren(node('p', 'Отчёт модели не загружен.'));
   document.querySelector('.missing-data-panel')?.replaceChildren(node('p', 'Промахи модели появятся после подключения ядра.'));
 } else {
-  const client = createClient(config.url, config.publishableKey);
   const lookups = { reps: [], skus: [], skusById: new Map(), repsById: new Map(), modelReport: null };
   const repSelect = document.querySelector('#rep-select');
   const planDataStatus = document.querySelector('#plan-data-status');
