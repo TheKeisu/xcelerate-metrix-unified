@@ -208,15 +208,20 @@ if (!config?.url || !config?.publishableKey || config.publishableKey.includes('r
 
   async function initialize() {
     try {
-      [reps, outlets, modelReport] = await Promise.all([
+      const [loadedReps, loadedOutlets, loadedModelReport, directory] = await Promise.all([
         fetchAll(client, 'reps', 'rep_id, rep_name, supervisor_id, returns_count'),
         fetchAll(client, 'outlets', 'outlet_id, rep_id'),
         client.from('model_report').select('payload, updated_at').eq('id', 'latest').maybeSingle()
           .then(({ data, error }) => { if (error) throw error; return data; }),
+        // Запрашиваем справочник параллельно: последовательный запрос добавлял
+        // ещё один полный сетевой круг перед загрузкой сводки.
+        client.from('supervisors').select('supervisor_id, supervisor_name, status')
+          .then(({ data, error }) => (error ? [] : data ?? [])),
       ]);
+      reps = loadedReps;
+      outlets = loadedOutlets;
+      modelReport = loadedModelReport;
       // справочник супервайзеров (имя, статус); если миграция ещё не применена — ID из reps
-      const directory = await client.from('supervisors').select('supervisor_id, supervisor_name, status')
-        .then(({ data, error }) => (error ? [] : data ?? []));
       const names = new Map(directory.map((row) => [row.supervisor_id, row]));
       const withReps = new Set(reps.map((rep) => rep.supervisor_id).filter(Boolean));
       const groups = [...new Set([...withReps, ...directory.filter((row) => row.status === 'active').map((row) => row.supervisor_id)])]
