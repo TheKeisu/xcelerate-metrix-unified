@@ -14,13 +14,18 @@ if (fs.existsSync(envPath)) {
   }
 }
 
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL || localEnv.NEXT_PUBLIC_SUPABASE_URL;
-const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || localEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+const value = (key) => process.env[key] || localEnv[key] || '';
+const apiBaseUrl = value('NEXT_PUBLIC_API_BASE_URL').replace(/\/+$/, '');
+const url = value('NEXT_PUBLIC_SUPABASE_URL');
+const publishableKey = value('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY');
+const hasSupabaseUrl = Boolean(url);
+const hasSupabaseKey = Boolean(publishableKey && !publishableKey.includes('replace_me'));
 
-if (!url || !publishableKey || publishableKey.includes('replace_me')) {
-  throw new Error('Укажите NEXT_PUBLIC_SUPABASE_URL и NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY в web/.env.local или переменных окружения сборки.');
+if (hasSupabaseUrl !== hasSupabaseKey) {
+  throw new Error('Для Supabase укажите одновременно NEXT_PUBLIC_SUPABASE_URL и NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.');
 }
 
-const content = `window.METRIX_SUPABASE_CONFIG = ${JSON.stringify({ url, publishableKey }, null, 2)};\n`;
+const supabase = hasSupabaseUrl && hasSupabaseKey ? { url, publishableKey } : null;
+const content = `window.METRIX_API_BASE_URL = ${JSON.stringify(apiBaseUrl)};\nwindow.METRIX_API_URL = ${JSON.stringify(apiBaseUrl)};\nwindow.METRIX_SUPABASE_CONFIG = ${JSON.stringify(supabase, null, 2)};\n`;
 fs.writeFileSync(path.join(directory, 'supabase-config.js'), content, 'utf8');
-console.log('Создан web/supabase-config.js из публичных параметров Supabase.');
+console.log(`Создана конфигурация веба${supabase ? ' с публичным подключением Supabase' : ' без Supabase — данные будут запрашиваться через API'}.`);

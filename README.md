@@ -117,24 +117,21 @@ xcelerate-metrix/
 
 ### 2. Переменные окружения
 
-Создайте файлы локально (ключи запросите у тимлида — **не пушить в Git**):
+Создайте `backend/.env` по образцу `backend/.env.example`. Вебу задайте только адрес API и, если нужны Telegram Realtime-сигналы, публичные параметры Supabase:
 
 **`backend/.env`**
 ```env
-SUPABASE_URL=https://<project-id>.supabase.co
-SUPABASE_SECRET_KEY=<server-only-secret-key>
-TELEGRAM_BOT_TOKEN=<telegram-bot-token>
-TELEGRAM_REP_MAP=<telegram-user-id>:R01
-PORT=4000
+# Заполните только локально по backend/.env.example
 ```
 
 **`web/.env.local`**
 ```env
+NEXT_PUBLIC_API_BASE_URL=http://localhost:4000
 NEXT_PUBLIC_SUPABASE_URL=https://<project-id>.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<publishable-key>
 ```
 
-`web/index.html` — статическая страница. В `web/.env.local` задайте `NEXT_PUBLIC_SUPABASE_URL` и `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`; `npm run build` создаст игнорируемый Git-файл `web/supabase-config.js`. При сборке на хостинге задайте те же переменные окружения. В браузер попадает только publishable/anon key, доступ к таблицам ограничивается RLS. `SUPABASE_SECRET_KEY` и старый `service_role` ключ в веб-конфигурацию добавлять нельзя.
+`NEXT_PUBLIC_API_BASE_URL` можно не задавать при same-origin запуске через backend. Supabase-переменные необязательны: без них сайт продолжит читать API, но автоматические сигналы Realtime будут недоступны и останется ручное обновление. `npm run build` создаёт игнорируемый Git-файл `web/supabase-config.js`. В браузер нельзя помещать `SUPABASE_SECRET_KEY`, `service_role` или токен бота.
 
 ### 3. Пошаговый запуск
 
@@ -149,34 +146,30 @@ npm install
 npx tsx src/seed.ts
 ```
 
-Запустите бот в **первом окне CMD** из корня репозитория:
+Запустите API вместе со статическим веб-интерфейсом в **первом окне CMD** из корня репозитория:
 
 ```bat
 cd backend
 npm install
-npm run bot
+npm run dev:server
 ```
 
-В `backend/.env` должен быть `TELEGRAM_BOT_TOKEN`. Для привязки представителя задайте `TELEGRAM_REP_MAP` в формате `123456789:R01` (ID можно узнать командой `/whoami` у бота).
+API и сайт доступны по `http://localhost:4000/`. Для обновления отметок Telegram запустите бота отдельно во **втором окне CMD**:
 
-Запустите сайт во **втором окне CMD**, также из корня репозитория:
-
-```bat
-cd web
-npm install
-npm run build
-npx serve .
+```bash
+cd backend
+npm run dev:bot
 ```
 
-Бот и веб-сервер — два отдельных процесса. Оба окна оставьте открытыми. `npx serve .` раздаёт только статические файлы интерфейса и Telegram-бот не запускает.
+`npm run build` в `web/` только создаёт конфигурацию. `npx serve .` раздаёт только статические файлы: он не запускает API или Telegram-бота. Для отдельного статического хостинга задайте `NEXT_PUBLIC_API_BASE_URL` адресом API и настройте CORS; администраторские cookie работают только с того же origin, что и backend.
 
-В боте команда `/whoami` показывает Telegram ID пользователя; без явной привязки в `TELEGRAM_REP_MAP` бот не раскрывает план и не принимает отметки. Команды `/start` и `/plan` показывают новые постановки. Ответ записывается в `field_events`, откуда веб-лента получает обновление через Supabase Realtime.
+В `backend/.env` задайте необходимые серверные параметры по `backend/.env.example`; не публикуйте этот файл. В боте `/whoami` показывает Telegram ID пользователя, `/start` и `/plan` показывают новые постановки. Ответ записывается в `field_events`; при настроенном публичном Supabase-клиенте Realtime сообщает вебу об обновлении.
 
 ---
 
 ## 🖥 Интерфейс metrix Forecast
 
-Статический интерфейс находится в `web/index.html`. После `npm run build` запустите его через HTTP-сервер. Сводка, план ТП, карточка точки, анализ модели, поиск и отметки Telegram читают данные из Supabase; изменения `field_events` приходят через Realtime.
+Интерфейс находится в `web/index.html`. Сводка, план ТП, карточка точки, анализ модели, поиск и отметки читают проверенные REST-маршруты, описанные в `backend/API_CONTRACT.md`. Supabase Realtime использует общий клиент `web/supabase-client.js` только как сигнал для обновления данных; без него доступна ручная кнопка обновления.
 
 ### Раздел «Супервайзеры» (администрирование)
 

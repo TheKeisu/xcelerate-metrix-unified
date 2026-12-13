@@ -188,10 +188,11 @@ export function createApp(opts: { access?: Access; internalToken?: string; webAu
   if (opts.serveWeb ?? process.env.SERVE_WEB !== '0') {
     const webDir = path.join(ROOT, 'web');
     const allowed = /^\/(?:index\.html|[\w-]+\.(?:css|js)|assets\/[\w.-]+\.(?:svg|png|webp|ico))$/;
-    app.get(/^\/(?!api\/).*/, (req, res, next) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
       const p = req.path === '/' ? '/index.html' : req.path;
       if (!allowed.test(p) || /generate-config|\.example\./.test(p)) return next();
-      res.sendFile(path.join(webDir, p), { dotfiles: 'deny', headers: { 'X-Content-Type-Options': 'nosniff' } }, (e) => e && next());
+      res.sendFile(p.slice(1), { root: webDir, dotfiles: 'deny', headers: { 'X-Content-Type-Options': 'nosniff' } }, (e) => e && next());
     });
   }
 

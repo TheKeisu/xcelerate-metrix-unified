@@ -3,7 +3,7 @@
 // Права проверяет сервер на каждом запросе; скрытие кнопок здесь — только удобство.
 // В браузере нет ни ключей, ни внутренних токенов. Весь пользовательский текст выводится через textContent.
 
-const API = (window.METRIX_API_URL ?? '').replace(/\/$/, '');
+const API = (window.METRIX_API_BASE_URL ?? window.METRIX_API_URL ?? '').replace(/\/$/, '');
 const CSRF = { 'x-requested-with': 'metrix-web' };
 const STATUS_LABEL = { active: 'Активен', archived: 'В архиве' };
 const SOURCE_LABEL = { csv: 'импорт CSV', manual: 'ручное добавление', reassign: 'переназначение', status: 'смена статуса' };
@@ -554,7 +554,7 @@ function showResult(out, fileName, body, panel) {
   setStep(panel, 3);
   const r = out.result;
   const errors = out.preview.errors.length;
-  fill(body, 
+  fill(body,
     notice('ok', 'Импорт выполнен. Изменения сохранены одной операцией.'),
     h('dl', { class: 'sv-facts sv-result' },
       h('dt', { text: 'Добавлено супервайзеров' }), h('dd', { class: 'num', text: String(r.supervisors_created) }),

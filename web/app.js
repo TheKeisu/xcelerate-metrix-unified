@@ -1,4 +1,7 @@
+import { serializeCsv } from './csv.js';
+
 (() => {
+  const api = import('./api-client.js');
   const screenNames = {
     dashboard: 'Сводка супервайзера',
     plan: 'План торгового представителя',
@@ -51,15 +54,29 @@
     document.querySelector('#sidebar').classList.remove('is-open');
     document.querySelector('#menu-toggle').setAttribute('aria-expanded', 'false');
     if (options.scroll !== false) window.scrollTo({ top: 0, behavior: 'instant' });
+    const syncStatus = document.querySelector('#core-sync-status');
+    if (syncStatus) { syncStatus.hidden = true; syncStatus.textContent = ''; }
+    const refreshButton = document.querySelector('#refresh-data'); if (refreshButton) refreshButton.hidden = name === 'supervisors';
+    document.dispatchEvent(new CustomEvent('metrix:screen', { detail: { screen: name, repId: document.querySelector('#rep-select')?.value, outletId: new URL(window.location.href).searchParams.get('outlet') } }));
   }
 
   document.addEventListener('click', (event) => {
+    const outlet = event.target.closest('[data-open-outlet]');
+    if (outlet?.dataset.openOutlet) {
+      setUrlState('outlet', outlet.dataset.openOutlet);
+      openScreen('outlet');
+      return;
+    }
+    const repButton = event.target.closest('[data-open-rep]');
+    if (repButton) {
+      const rep = repButton.dataset.openRep;
+      document.dispatchEvent(new CustomEvent('metrix:select-rep', { detail: { repId: rep } }));
+      openScreen('plan');
+      return;
+    }
+    if (event.target.closest('.brand')) { event.preventDefault(); openScreen('dashboard'); return; }
     const route = event.target.closest('[data-screen], [data-open-screen]');
     if (route) {
-      if (route.dataset.openScreen === 'plan') {
-        const firstRep = document.querySelector('#team-rows [data-rep]');
-        if (firstRep) { selectRep(firstRep.dataset.rep); return; }
-      }
       openScreen(route.dataset.screen || route.dataset.openScreen);
       return;
     }
@@ -126,26 +143,37 @@
     const select = document.querySelector('#rep-select');
     const code = select.value;
     const option = select.selectedOptions[0];
-    document.querySelector('#rep-context').textContent = option.textContent.replace(', ', ' ');
+    document.querySelector('#rep-context').textContent = option.dataset.known === 'true'
+      ? `${code} · ${option.textContent}`
+      : code;
     document.querySelector('#rep-summary').hidden = false;
     document.querySelector('.tab-bar').hidden = false;
     const selectedTab = document.querySelector('[data-plan-tab].is-active').dataset.planTab;
     document.querySelectorAll('.tab-panel').forEach((panel) => { panel.hidden = panel.id !== `panel-${selectedTab}`; });
-    document.querySelector('#rep-empty').hidden = true;
-    setUrlState('rep', code === 'R01' ? '' : code);
+    setUrlState('rep', code);
   }
   document.querySelector('#rep-select').addEventListener('change', updateRepView);
 
-  function selectRep(repId) {
-    const select = document.querySelector('#rep-select');
-    select.value = repId;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-    openScreen('plan');
-  }
+  document.addEventListener('metrix:select-rep', (event) => {
+    const select = document.querySelector('#rep-select'); const id = event.detail?.repId;
+    if (!id || !select) return;
+    if (![...select.options].some((option) => option.value === id)) select.add(new Option(id, id));
+    select.value = id; updateRepView();
+  });
+  document.addEventListener('metrix:reps', (event) => {
+    const select = document.querySelector('#rep-select'); const reps = event.detail?.reps || [];
+    if (!select) return;
+    if (!reps.length) { select.replaceChildren(new Option('Представители недоступны', '')); document.querySelector('#rep-context').textContent = 'Данные недоступны'; return; }
+    const selected = select.value;
+    select.replaceChildren(...reps.map((rep) => new Option(`${rep.rep_name || rep.rep_id}`, rep.rep_id)));
+    select.value = reps.some((rep) => rep.rep_id === selected) ? selected : reps[0].rep_id;
+    document.querySelector('#plan-supervisor-link').textContent = event.detail?.supervisorId || 'Группа';
+    if (currentScreen === 'plan' && !reps.some((rep) => rep.rep_id === selected)) select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 
-  document.addEventListener('click', (event) => {
-    const row = event.target.closest('#team-rows [data-rep]');
-    if (row) selectRep(row.dataset.rep);
+  document.querySelector('#team-rows')?.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-rep]'); if (!row || event.target.closest('[data-open-rep]')) return;
+    document.dispatchEvent(new CustomEvent('metrix:select-rep', { detail: { repId: row.dataset.rep } })); openScreen('plan');
   });
 
   supervisorSelect.addEventListener('change', (event) => {
@@ -171,11 +199,6 @@
   }
 
   const searchInput = document.querySelector('#global-search');
-  const searchShortcut = document.querySelector('.search-box kbd');
-  if (searchShortcut) {
-    const platform = navigator.userAgentData?.platform || navigator.platform || '';
-    searchShortcut.textContent = platform.includes('Mac') ? '⌘ K' : 'Ctrl K';
-  }
   document.addEventListener('keydown', (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
@@ -186,20 +209,51 @@
       document.querySelector('#sidebar').classList.remove('is-open');
     }
   });
-  searchInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') searchForTerm(searchInput.value.trim());
+  let searchTimer;
+  let searchSequence = 0;
+  const results = document.createElement('div'); results.id = 'search-results'; results.className = 'search-results'; results.setAttribute('role', 'region'); results.setAttribute('aria-label', 'Результаты поиска'); results.setAttribute('aria-live', 'polite'); results.hidden = true; searchInput.setAttribute('aria-controls', results.id); searchInput.setAttribute('aria-expanded', 'false'); searchInput.closest('.search-box').append(results);
+  searchInput.addEventListener('input', () => {
+    window.clearTimeout(searchTimer);
+    const term = searchInput.value.trim(); const requestId = ++searchSequence; if (term.length < 2) { results.hidden = true; searchInput.setAttribute('aria-expanded', 'false'); return; }
+    searchTimer = window.setTimeout(async () => {
+      results.hidden = false; searchInput.setAttribute('aria-expanded', 'true'); results.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Ищем…' }));
+      try {
+        const { apiGet } = await api; const found = await apiGet(`/api/search?q=${encodeURIComponent(term)}`);
+        if (requestId !== searchSequence) return;
+        const items = [];
+        for (const rep of found.reps || []) { const button = document.createElement('button'); button.type = 'button'; button.dataset.openRep = rep.rep_id; button.textContent = `${rep.rep_id} · ${rep.rep_name}`; items.push(button); }
+        for (const outlet of found.outlets || []) { const button = document.createElement('button'); button.type = 'button'; button.dataset.openOutlet = outlet.outlet_id; button.textContent = `${outlet.outlet_id} · ${outlet.type || 'Точка'}`; items.push(button); }
+        if (!items.length && /^[A-Z0-9_-]{2,}$/i.test(term)) {
+          const { apiGet: get } = await api; const reps = await get('/api/reps');
+          for (const rep of reps) {
+            if (items.length >= 8) break;
+            const plan = await get(`/api/reps/${encodeURIComponent(rep.rep_id)}/plan`).catch(() => null);
+            if (requestId !== searchSequence) return;
+            const rows = [...(plan?.new || []), ...(plan?.current || []), ...(plan?.do_not_sell?.stalled || []), ...(plan?.do_not_sell?.broken_cadence || [])];
+            for (const row of rows) if (`${row.sku_id} ${row.sku_name}`.toLowerCase().includes(term.toLowerCase())) {
+              const button = document.createElement('button'); button.type = 'button'; button.dataset.openRep = rep.rep_id; button.textContent = `${row.sku_id} · ${row.sku_name} — ${rep.rep_name}`; items.push(button);
+              if (items.length >= 8) break;
+            }
+          }
+        }
+        results.replaceChildren(...(items.length ? items : [Object.assign(document.createElement('p'), { textContent: 'Ничего не найдено.' })]));
+      } catch (error) { if (requestId === searchSequence) results.replaceChildren(Object.assign(document.createElement('p'), { textContent: error.message })); }
+    }, 220);
   });
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); const first = results.querySelector('button'); if (first) first.click(); else searchForTerm(searchInput.value.trim()); }
+    if (event.key === 'Escape') { results.hidden = true; searchInput.setAttribute('aria-expanded', 'false'); }
+  });
+  document.addEventListener('click', (event) => { if (!event.target.closest('.search-box')) { results.hidden = true; searchInput.setAttribute('aria-expanded', 'false'); } });
   function searchForTerm(term) {
     if (!term) return;
-    if (window.METRIX_CORE?.search) {
-      window.METRIX_CORE.search(term).catch((error) => showToast(`Поиск не выполнен: ${error.message}`));
-      return;
-    }
     const normalized = term.toUpperCase();
     document.querySelectorAll('.search-match').forEach((node) => node.classList.remove('search-match'));
     const repSelect = document.querySelector('#rep-select');
     if (/^R\d{2}$/.test(normalized) && [...repSelect.options].some((option) => option.value === normalized)) {
-      selectRep(normalized);
+      repSelect.value = normalized;
+      updateRepView();
+      openScreen('plan');
       const repRow = document.querySelector(`[data-rep="${CSS.escape(normalized)}"]`);
       if (repRow) repRow.classList.add('search-match');
       setUrlState('q', normalized);
@@ -210,12 +264,14 @@
     const target = candidates.find((node) => node.textContent.toUpperCase().includes(normalized));
     if (!target) {
       setUrlState('q', normalized);
-      showToast(`По запросу «${term}» совпадений в базе нет.`);
+      showToast(`По запросу «${term}» совпадений не найдено.`);
       return;
     }
     const repRow = target.closest('[data-rep]');
     if (repRow) {
-      selectRep(repRow.dataset.rep);
+      repSelect.value = repRow.dataset.rep;
+      updateRepView();
+      openScreen('plan');
     } else if (target.matches('.event-item')) {
       if (target.hidden) document.querySelector('[data-feed-filter="all"]').click();
       openScreen('dashboard');
@@ -249,19 +305,19 @@
       showToast('В этом разделе нет таблицы для экспорта.');
       return;
     }
-    const rows = [...table.querySelectorAll('tr')]
-      .filter((row) => !row.hidden)
-      .map((row) => [...row.querySelectorAll('th, td')].map((cell) => csvCell(cell.innerText.replace(/\s+/g, ' ').trim())).join(';'));
-    const blob = new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = `metrix-${currentScreen}.csv`;
-    link.click();
-    URL.revokeObjectURL(link.href);
+    const visibleRows = [...table.querySelectorAll('tr')].filter((row) => !row.hidden);
+    const header = visibleRows.find((row) => row.closest('thead'));
+    const dataRows = visibleRows.filter((row) => row.closest('tbody') && !row.querySelector('[colspan]'));
+    if (!header || !dataRows.length) { showToast('Нет данных для экспорта в текущем разделе.'); return; }
+    const rows = [header, ...dataRows].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.innerText));
+    try {
+      const blob = new Blob([serializeCsv(rows)], { type: 'text/csv;charset=utf-8' });
+      const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `metrix-${currentScreen}.csv`; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      showToast(`CSV скачан · строк: ${Math.max(0, rows.length - 1)}.`);
+    } catch { showToast('Не удалось создать CSV. Попробуйте ещё раз.'); }
   });
-  function csvCell(value) { return /[;"\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value; }
-
-  // список супервайзеров приходит из базы (dashboard-data.js), выбор из URL применяется там
+  // supervisorSelect is populated from the active directory by dashboard-data.js
   const savedRep = url.searchParams.get('rep');
   if (savedRep && [...document.querySelector('#rep-select').options].some((option) => option.value === savedRep)) {
     document.querySelector('#rep-select').value = savedRep;

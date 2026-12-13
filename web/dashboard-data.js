@@ -1,257 +1,139 @@
-import { client, config } from './supabase-client.js';
+import { apiGet } from './api-client.js';
 
-const status = document.querySelector('#core-sync-status');
-const supervisorSelect = document.querySelector('#supervisor-select');
-const formatNumber = (value, digits = 0) => Number(value || 0).toLocaleString('ru-RU', {
-  maximumFractionDigits: digits,
-  minimumFractionDigits: digits,
+const $ = (selector) => document.querySelector(selector);
+const fmt = (value, digits = 0) => Number.isFinite(Number(value)) ? Number(value).toLocaleString('ru-RU', { maximumFractionDigits: digits }) : 'н/д';
+const state = { supervisorId: new URL(location.href).searchParams.get('sv') || $('#supervisor-select')?.value || 'SV1', reps: [], summary: null, generation: 0 };
+
+function text(selector, value) { const node = $(selector); if (node) node.textContent = value; }
+function rowMessage(message) {
+  const tbody = $('#team-rows'); if (!tbody) return;
+  const row = document.createElement('tr'); const cell = document.createElement('td');
+  cell.colSpan = 6; cell.textContent = message; row.append(cell); tbody.replaceChildren(row);
+}
+function status(message, kind = 'info') {
+  const node = $('#core-sync-status'); if (!node) return;
+  node.textContent = message; node.dataset.state = kind; node.dataset.screen = 'dashboard';
+  node.hidden = !message || !$('#screen-dashboard')?.classList.contains('is-visible');
+}
+function renderSelect(list) {
+  const select = $('#supervisor-select'); if (!select) return;
+  const previous = state.supervisorId;
+  const entries = list?.supervisors ?? [];
+  if (!entries.length) return;
+  select.replaceChildren(...entries.map((sv) => {
+    const option = document.createElement('option'); option.value = sv.supervisor_id;
+    option.textContent = `${sv.supervisor_name || sv.supervisor_id} · ${fmt(sv.reps_count)} ТП · ${fmt(sv.outlets_count)} точек`;
+    return option;
+  }));
+  state.supervisorId = entries.some((sv) => sv.supervisor_id === previous) ? previous : entries[0].supervisor_id;
+  select.value = state.supervisorId;
+}
+function renderSummary(data) {
+  const kpi = data?.kpi ?? {};
+  document.querySelector('.kpi-row')?.setAttribute('aria-label', `Ключевые показатели группы ${state.supervisorId}`);
+  text('#group-context', `Группа ${data?.supervisor?.supervisor_name || data?.supervisor_id || state.supervisorId} · ${fmt(data?.reps?.length)} торговых представителей`);
+  text('#team-subtitle', `План группы ${state.supervisorId}`);
+  text('#current-amount', fmt(kpi.current_amount_kzt)); text('#current-units', `${fmt(kpi.current_units, 2)} шт`); text('#current-kg', `${fmt(kpi.current_kg, 3)} кг`);
+  text('#new-potential', fmt(kpi.new_potential_kzt)); text('#new-count', `${fmt(kpi.progress_total)} постановок`);
+  text('#completed-count', fmt(kpi.progress_done)); text('#completed-total', fmt(kpi.progress_total));
+  const percent = kpi.progress_percent == null || !Number.isFinite(Number(kpi.progress_percent)) ? null : Number(kpi.progress_percent);
+  text('#completed-percent', percent === null ? 'н/д' : `${percent}%`);
+  const bar = $('#completed-bar'); if (bar && percent !== null) bar.style.setProperty('--progress', `${percent}%`);
+  const progress = bar?.closest('[role="progressbar"]'); if (progress) { progress.hidden = percent === null; if (percent !== null) progress.setAttribute('aria-valuenow', String(percent)); else progress.removeAttribute('aria-valuenow'); }
+  text('#stop-count', fmt(kpi.dns_count));
+  const tbody = $('#team-rows'); if (!tbody) return;
+  const reps = data?.reps ?? [];
+  if (!reps.length) { rowMessage('В выбранной группе пока нет торговых представителей.'); return; }
+  tbody.replaceChildren(...reps.map((rep) => {
+    const tr = document.createElement('tr'); tr.dataset.rep = rep.rep_id;
+    const th = document.createElement('th'); th.scope = 'row';
+    const code = document.createElement('span'); code.className = 'rep-code'; code.textContent = rep.rep_id;
+    const open = document.createElement('button'); open.type = 'button'; open.className = 'rep-name-button'; open.dataset.openRep = rep.rep_id; open.textContent = rep.rep_name || rep.rep_id;
+    th.append(code, open); tr.append(th);
+    const count = document.createElement('td'); count.className = 'num'; count.textContent = 'н/д'; tr.append(count);
+    const plan = document.createElement('td'); const meter = document.createElement('span'); meter.className = 'mini-progress';
+    const label = document.createElement('span'); label.textContent = `${fmt(rep.new_done)}/${fmt(rep.new_count)}`;
+    const fill = document.createElement('i'); const pct = Number(rep.new_count) ? Number(rep.new_done) / Number(rep.new_count) * 100 : 0; fill.style.setProperty('--progress', `${pct}%`);
+    meter.append(label, fill); plan.append(meter); tr.append(plan);
+    const ev = document.createElement('td'); ev.className = 'num'; ev.textContent = rep.new_ev_kzt == null ? 'н/д' : `${fmt(rep.new_ev_kzt)} ₸`; tr.append(ev);
+    const chance = document.createElement('td'); chance.className = 'num'; chance.textContent = rep.avg_prob_pass == null ? 'н/д' : `${fmt(Number(rep.avg_prob_pass) * 100)}%`; tr.append(chance);
+    const returns = document.createElement('td'); returns.className = 'num'; returns.textContent = fmt(rep.returns_docs); tr.append(returns);
+    return tr;
+  }));
+}
+function renderEvents(events) {
+  const list = $('#event-list'); if (!list) return;
+  if (!events?.length) {
+    const item = document.createElement('li'); item.className = 'event-item is-empty'; item.textContent = 'Для выбранной группы пока нет отметок.'; list.replaceChildren(item);
+    for (const label of ['refused-space', 'refused-price', 'revisit']) { text(`#${label}-share`, 'н/д'); const bar = $(`#${label}-bar`); if (bar) bar.style.setProperty('--share', '0%'); }
+    return;
+  }
+  const labels = { placed: ['Поставил', 'placed'], rejected_space: ['Нет места', 'refused'], rejected_price: ['Цена', 'refused'], revisit: ['Перенос визита', 'refused'] };
+  list.replaceChildren(...events.map((event) => {
+    const [label, kind] = labels[event.status] || ['Отметка', 'refused']; const item = document.createElement('li'); item.className = 'event-item'; item.dataset.kind = kind;
+    const time = document.createElement('time'); if (event.created_at) { time.dateTime = event.created_at; time.textContent = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' }).format(new Date(event.created_at)); }
+    const body = document.createElement('span'); body.className = 'event-body'; const ids = document.createElement('span');
+    const rep = document.createElement('b'); rep.textContent = event.rep_id || 'ТП н/д'; const outlet = document.createElement('button'); outlet.type = 'button'; outlet.className = 'inline-link'; outlet.dataset.openOutlet = event.outlet_id || ''; outlet.textContent = event.outlet_id || 'Точка н/д'; ids.append(rep, document.createTextNode(' '), outlet);
+    const sku = document.createElement('span'); sku.textContent = event.sku_id || ''; body.append(ids, sku);
+    const badge = document.createElement('span'); badge.className = `event-status ${kind === 'placed' ? 'status-placed' : 'status-refused'}`; badge.textContent = label; item.append(time, body, badge); return item;
+  }));
+  const active = document.querySelector('[data-feed-filter].is-selected')?.dataset.feedFilter || 'all';
+  list.querySelectorAll('.event-item:not(.is-empty)').forEach((item) => { item.hidden = active !== 'all' && item.dataset.kind !== active; });
+  const refusals = events.filter((event) => event.status !== 'placed');
+  for (const [key, label] of [['rejected_space', 'refused-space'], ['rejected_price', 'refused-price'], ['revisit', 'revisit']]) {
+    const pct = refusals.length ? Math.round(events.filter((event) => event.status === key).length / refusals.length * 100) : null;
+    text(`#${label}-share`, pct === null ? 'н/д' : `${pct}%`);
+    const bar = $(`#${label}-bar`); if (bar) bar.style.setProperty('--share', `${pct ?? 0}%`);
+  }
+}
+function updateFreshness(data) {
+  const parts = [];
+  if (data?.data_updated_at) parts.push(`Данные обновлены: ${new Date(data.data_updated_at).toLocaleString('ru-RU')}`);
+  if (data?.last_event_at) parts.push(`Последняя отметка: ${new Date(data.last_event_at).toLocaleString('ru-RU')}`);
+  text('#events-footnote', parts.join(' · ') || 'Время обновления пока недоступно.');
+}
+
+export async function refreshDashboard({ quiet = false } = {}) {
+  const generation = ++state.generation;
+  if (!quiet) { status('Обновляем сводку…'); rowMessage('Загружаем данные группы…'); }
+  try {
+    const [summary, freshness, supervisors] = await Promise.all([
+      apiGet(`/api/supervisors/${encodeURIComponent(state.supervisorId)}`),
+      apiGet('/api/status').catch(() => null),
+      apiGet('/api/supervisors').catch(() => null),
+    ]);
+    if (generation !== state.generation || state.supervisorId !== summary.supervisor_id) return;
+    state.summary = summary; state.reps = summary.reps ?? [];
+    document.dispatchEvent(new CustomEvent('metrix:reps', { detail: { reps: state.reps, supervisorId: state.supervisorId } }));
+    if (supervisors) renderSelect(supervisors);
+    renderSummary(summary); renderEvents(summary.events ?? []); updateFreshness(freshness);
+    status(`Сводка обновлена${freshness?.server_time ? ` · ${new Date(freshness.server_time).toLocaleTimeString('ru-RU')}` : ''}`, 'success');
+  } catch (error) {
+    if (generation !== state.generation) return;
+    const select = $('#supervisor-select'); if (select) { select.replaceChildren(new Option('Данные группы недоступны', state.supervisorId)); select.value = state.supervisorId; }
+    renderSummary({ supervisor_id: state.supervisorId, reps: [], kpi: {} }); renderEvents([]);
+    document.dispatchEvent(new CustomEvent('metrix:reps', { detail: { reps: [], supervisorId: state.supervisorId } }));
+    rowMessage(error.message || 'Не удалось загрузить данные группы.'); status(error.message || 'Не удалось подключиться к источнику данных.', 'error');
+  }
+}
+
+$('#supervisor-select')?.addEventListener('change', (event) => {
+  state.supervisorId = event.target.value;
+  const url = new URL(location.href); url.searchParams.set('sv', state.supervisorId); history.replaceState({}, '', url);
+  refreshDashboard();
 });
+document.addEventListener('metrix:refresh', (event) => {
+  const repId = event.detail?.repId;
+  if (!repId || !state.summary?.reps?.some((rep) => rep.rep_id === repId)) return;
+  refreshDashboard({ quiet: true });
+});
+const refreshButton = document.createElement('button'); refreshButton.type = 'button'; refreshButton.id = 'refresh-data'; refreshButton.className = 'text-button data-refresh'; refreshButton.textContent = 'Обновить данные';
+refreshButton.hidden = !$('#screen-dashboard')?.classList.contains('is-visible');
+$('#core-sync-status')?.after(refreshButton);
+refreshButton.addEventListener('click', () => refreshDashboard());
+document.addEventListener('metrix:screen', (event) => { refreshButton.hidden = event.detail?.screen === 'supervisors'; });
 
-function setText(selector, value) {
-  const node = document.querySelector(selector);
-  if (node) node.textContent = value;
-}
-
-function setLoading(message) {
-  status.textContent = message;
-  const row = document.createElement('tr');
-  const cell = document.createElement('td');
-  cell.colSpan = 6;
-  cell.textContent = message;
-  row.append(cell);
-  document.querySelector('#team-rows').replaceChildren(row);
-}
-
-async function fetchAll(client, table, columns, repIds) {
-  const pageSize = 1000;
-  const orderBy = { plan_items: 'id', field_events: 'id', outlets: 'outlet_id', reps: 'rep_id' }[table];
-  function page(from, to) {
-    let query = client.from(table).select(columns, { count: 'exact' }).order(orderBy);
-    if (repIds) query = query.in('rep_id', repIds);
-    return query.range(from, to);
-  }
-
-  const first = await page(0, pageSize - 1);
-  if (first.error) throw first.error;
-  const rows = [...(first.data ?? [])];
-  const pageCount = Math.ceil((first.count ?? rows.length) / pageSize);
-  const remaining = Array.from({ length: Math.max(0, pageCount - 1) }, (_, index) => index + 1);
-  for (let start = 0; start < remaining.length; start += 6) {
-    const batch = remaining.slice(start, start + 6);
-    const pages = await Promise.all(batch.map((index) => page(index * pageSize, (index + 1) * pageSize - 1)));
-    for (const result of pages) {
-      if (result.error) throw result.error;
-      rows.push(...(result.data ?? []));
-    }
-  }
-  return rows;
-}
-
-function renderTeam(reps, outlets, plans) {
-  const tbody = document.querySelector('#team-rows');
-  const outletCounts = new Map();
-  const repStats = new Map();
-  for (const outlet of outlets) outletCounts.set(outlet.rep_id, (outletCounts.get(outlet.rep_id) ?? 0) + 1);
-  for (const rep of reps) {
-    repStats.set(rep.rep_id, { newRows: [], returns: Number(rep.returns_count) || 0 });
-  }
-  for (const row of plans) {
-    const stat = repStats.get(row.rep_id);
-    if (!stat) continue;
-    if (row.action === 'new') stat.newRows.push(row);
-  }
-
-  tbody.replaceChildren();
-  for (const rep of reps) {
-    const stat = repStats.get(rep.rep_id);
-    const expected = stat.newRows.reduce((sum, item) => sum + Number(item.expected_value_kzt ?? item.amount_kzt ?? 0), 0);
-    const probabilities = stat.newRows.map((item) => Number(item.prob_pass_min_pack)).filter(Number.isFinite);
-    const chance = probabilities.length
-      ? probabilities.reduce((sum, value) => sum + value, 0) / probabilities.length * 100
-      : 0;
-    const count = stat.newRows.length;
-    const progress = Math.min(100, count / 15 * 100);
-    const tr = document.createElement('tr');
-    tr.dataset.rep = rep.rep_id;
-    const name = document.createElement('th');
-    name.scope = 'row';
-    const code = document.createElement('span');
-    code.className = 'rep-code';
-    code.textContent = rep.rep_id;
-    const label = document.createElement('button');
-    label.type = 'button';
-    label.className = 'rep-name-button';
-    label.setAttribute('aria-label', `Открыть план ${rep.rep_id} ${rep.rep_name}`);
-    label.textContent = rep.rep_name;
-    name.append(code, label);
-    tr.append(name);
-    for (const value of [formatNumber(outletCounts.get(rep.rep_id) ?? 0), `${count}/15`, `${formatNumber(expected)} ₸`, `${formatNumber(chance)}%`, formatNumber(stat.returns)]) {
-      const td = document.createElement('td');
-      td.className = 'num';
-      td.textContent = value;
-      tr.append(td);
-    }
-    const progressCell = tr.children[2];
-    progressCell.classList.remove('num');
-    const meter = document.createElement('span');
-    meter.className = 'mini-progress';
-    const labelCount = document.createElement('span');
-    labelCount.textContent = `${count}/15`;
-    const bar = document.createElement('i');
-    bar.style.setProperty('--progress', `${progress}%`);
-    meter.replaceChildren(labelCount, bar);
-    progressCell.replaceChildren(meter);
-    tbody.append(tr);
-  }
-  setText('#team-footnote', 'Число точек, возвраты и план загружены из Supabase.');
-}
-
-function renderSummary(reps, outlets, plans, events, supervisorId) {
-  const repIds = new Set(reps.map((rep) => rep.rep_id));
-  const current = plans.filter((row) => row.action === 'current');
-  const news = plans.filter((row) => row.action === 'new');
-  const stops = plans.filter((row) => row.action === 'do_not_sell');
-  const currentAmount = current.reduce((sum, row) => sum + Number(row.amount_kzt || 0), 0);
-  const currentUnits = current.reduce((sum, row) => sum + Number(row.units || 0), 0);
-  const currentKg = current.reduce((sum, row) => sum + Number(row.kg || 0), 0);
-  const potential = news.reduce((sum, row) => sum + Number(row.expected_value_kzt ?? row.amount_kzt ?? 0), 0);
-  const placed = new Set(events
-    .filter((event) => event.status === 'placed' && event.plan_item_id != null)
-    .map((event) => String(event.plan_item_id)));
-  const placedForNew = news.filter((row) => placed.has(String(row.id))).length;
-  const completion = news.length ? Math.round(placedForNew / news.length * 100) : 0;
-  const outletCount = outlets.filter((outlet) => repIds.has(outlet.rep_id)).length;
-
-  setText('#group-context', `Группа ${supervisorId} · ${reps.length} торговых представителей · ${formatNumber(outletCount)} точек`);
-  setText('#team-subtitle', `План группы ${supervisorId}`);
-  setText('#current-amount', formatNumber(currentAmount));
-  setText('#current-units', `${formatNumber(currentUnits, 2)} шт`);
-  setText('#current-kg', `${formatNumber(currentKg, 3)} кг`);
-  setText('#new-potential', formatNumber(potential));
-  setText('#new-count', `${formatNumber(news.length)} постановок`);
-  setText('#completed-count', formatNumber(placedForNew));
-  setText('#completed-total', formatNumber(news.length));
-  setText('#completed-percent', `${completion}%`);
-  setText('#completed-bar', '');
-  const bar = document.querySelector('#completed-bar');
-  bar.style.setProperty('--progress', `${completion}%`);
-  const progress = bar.closest('[role="progressbar"]');
-  progress.setAttribute('aria-valuenow', String(completion));
-  setText('#stop-count', formatNumber(stops.length));
-
-  const reasons = [
-    ['rejected_space', '#refused-space-share', '#refused-space-bar'],
-    ['rejected_price', '#refused-price-share', '#refused-price-bar'],
-    ['revisit', '#revisit-share', '#revisit-bar'],
-  ];
-  const refusedEvents = events.filter((event) => event.status !== 'placed');
-  for (const [eventStatus, shareSelector, barSelector] of reasons) {
-    const share = refusedEvents.length
-      ? Math.round(events.filter((event) => event.status === eventStatus).length / refusedEvents.length * 100)
-      : 0;
-    setText(shareSelector, `${share}%`);
-    document.querySelector(barSelector).style.setProperty('--share', `${share}%`);
-  }
-  setText('#events-footnote', events.length
-    ? `Загружено ${formatNumber(events.length)} отметок из Telegram.`
-    : 'Пока нет отметок из Telegram.');
-}
-
-if (!config?.url || !config?.publishableKey || config.publishableKey.includes('replace_me')) {
-  setLoading('Нет подключения к данным. Обратитесь к администратору.');
-} else {
-  let reps = [];
-  let outlets = [];
-  let activeReps = [];
-  let activePlans = [];
-  let modelReport = null;
-  let generation = 0;
-
-  async function refreshDashboard() {
-    const requestId = ++generation;
-    const supervisorId = supervisorSelect.value;
-    if (!supervisorId) { setLoading('В базе нет супервайзеров.'); return; }
-    setLoading(`Загружаю данные ${supervisorId}…`);
-    try {
-      const groupReps = reps.filter((rep) => rep.supervisor_id === supervisorId);
-      const repIds = groupReps.map((rep) => rep.rep_id);
-      if (!repIds.length) {
-        // новый супервайзер без представителей: пустая команда и нулевые показатели, а не ошибка
-        activeReps = [];
-        activePlans = [];
-        renderTeam([], outlets, []);
-        renderSummary([], outlets, [], [], supervisorId);
-        setLoading(`У ${supervisorId} пока нет торговых представителей. Назначьте их в разделе «Супервайзеры».`);
-        status.textContent = '';
-        return;
-      }
-      const [plans, events] = await Promise.all([
-        fetchAll(client, 'plan_items', 'id, rep_id, action, units, amount_kzt, kg, expected_value_kzt, prob_pass_min_pack', repIds),
-        fetchAll(client, 'field_events', 'id, plan_item_id, rep_id, status', repIds),
-      ]);
-      if (requestId !== generation) return;
-      activeReps = groupReps;
-      activePlans = plans;
-      renderTeam(groupReps, outlets, plans);
-      renderSummary(groupReps, outlets, plans, events, supervisorId);
-      const stamp = new Date().toLocaleString('ru-RU');
-      const generatedAt = modelReport?.payload?.generated_at_utc || modelReport?.updated_at;
-      const generatedLabel = generatedAt ? new Date(generatedAt).toLocaleString('ru-RU') : stamp;
-      status.textContent = `Расчёт ядра: ${generatedLabel}`;
-    } catch (error) {
-      if (requestId !== generation) return;
-      setLoading(`Не удалось прочитать данные ядра: ${error.message}`);
-    }
-  }
-
-  async function initialize() {
-    try {
-      const [loadedReps, loadedOutlets, loadedModelReport, directory] = await Promise.all([
-        fetchAll(client, 'reps', 'rep_id, rep_name, supervisor_id, returns_count'),
-        fetchAll(client, 'outlets', 'outlet_id, rep_id'),
-        client.from('model_report').select('payload, updated_at').eq('id', 'latest').maybeSingle()
-          .then(({ data, error }) => { if (error) throw error; return data; }),
-        // Запрашиваем справочник параллельно: последовательный запрос добавлял
-        // ещё один полный сетевой круг перед загрузкой сводки.
-        client.from('supervisors').select('supervisor_id, supervisor_name, status')
-          .then(({ data, error }) => (error ? [] : data ?? [])),
-      ]);
-      reps = loadedReps;
-      outlets = loadedOutlets;
-      modelReport = loadedModelReport;
-      // справочник супервайзеров (имя, статус); если миграция ещё не применена — ID из reps
-      const names = new Map(directory.map((row) => [row.supervisor_id, row]));
-      const withReps = new Set(reps.map((rep) => rep.supervisor_id).filter(Boolean));
-      const groups = [...new Set([...withReps, ...directory.filter((row) => row.status === 'active').map((row) => row.supervisor_id)])]
-        .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-      supervisorSelect.replaceChildren(...groups.map((group) => {
-        const option = document.createElement('option');
-        option.value = group;
-        const name = names.get(group)?.supervisor_name;
-        option.textContent = name && name !== group ? `${group} · ${name}` : group;
-        return option;
-      }));
-      const requested = new URL(window.location.href).searchParams.get('sv');
-      supervisorSelect.value = groups.includes(requested) ? requested : (groups[0] ?? '');
-      supervisorSelect.addEventListener('change', refreshDashboard);
-      await refreshDashboard();
-      client
-        .channel('metrix-dashboard-progress')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'field_events' }, async () => {
-          const repIds = activeReps.map((rep) => rep.rep_id);
-          if (!repIds.length) return;
-          try {
-            const events = await fetchAll(client, 'field_events', 'id, plan_item_id, rep_id, status', repIds);
-            renderSummary(activeReps, outlets, activePlans, events, supervisorSelect.value);
-          } catch (error) {
-            status.textContent = `Ошибка обновления отметок: ${error.message}`;
-          }
-        })
-        .subscribe();
-    } catch (error) {
-      setLoading(`Не удалось прочитать справочники ядра: ${error.message}`);
-    }
-  }
-
-  initialize();
-}
+const params = new URL(location.href).searchParams;
+if (params.get('sv')) state.supervisorId = params.get('sv');
+const sel = $('#supervisor-select'); if (sel) sel.value = state.supervisorId;
+refreshDashboard();
