@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://xcelerate-metrix-unified.vercel.app/api/:path*"
+    }
+  ]
+}

@@ -262,6 +262,10 @@ export function createApp(opts: {
   return app;
 }
 
+// Vercel импортирует Express-приложение как функцию; локально тот же экземпляр слушает порт.
+const app = createApp({ serveWeb: process.env.VERCEL ? false : undefined });
+export default app;
+
 // Запуск сервера только при прямом вызове файла (тест импортирует createApp без прослушивания порта)
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!process.env.INTERNAL_API_TOKEN) {
@@ -271,5 +275,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!process.env.TELEGRAM_BOT_TOKEN) console.warn('⚠ TELEGRAM_BOT_TOKEN не задан — мини-приложение (/tma/) не сможет проверить вход.');
   for (const w of envWarnings()) console.warn(`⚠ ${w}`);
   if (!process.env.WEB_ADMINS) console.warn('⚠ WEB_ADMINS не задан — вход администратора сайта выключен (npm run admin:hash).');
-  createApp().listen(port, () => console.log(`Сайт: http://localhost:${port}/ · Мини-апп: http://localhost:${port}/tma/ · API: http://localhost:${port}/api (режим данных: ${MODE})`));
+  app.listen(port, () => console.log(`Сайт: http://localhost:${port}/ · Мини-апп: http://localhost:${port}/tma/ · API: http://localhost:${port}/api (режим данных: ${MODE})`));
 }
